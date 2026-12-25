@@ -1,0 +1,26 @@
+name: Request an SDPP witness
+description: Ask the witness to check a public key record for a domain without DNSSEC.
+title: "Witness request: "
+labels: ["witness-request"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This request is public.** Enter only the domain and selector. Never paste a private key, password or document.
+        Publish the same key record in DNS and at `https://DOMAIN/.well-known/sdpp/SELECTOR.txt` first.
+  - type: input
+    id: domain
+    attributes:
+      label: Domain
+      description: Lowercase ASCII domain only, without https:// or a path. Use punycode for international names.
+      placeholder: verysimpleprovenance.org
+    validations:
+      required: true
+  - type: input
+    id: selector
+    attributes:
+      label: Selector
+      description: The key name, without .txt.
+      placeholder: key1
+    validations:
+      required: true

@@ -1,0 +1,135 @@
+name: SDPP witness
+on:
+  issues:
+    types: [opened, edited, labeled]
+  workflow_dispatch: # Publish the landing page or re-deploy committed receipts. Never signs.
+
+permissions: {}
+
+concurrency:
+  group: ${{ (github.event_name == 'workflow_dispatch' || github.event.label.name == 'witness-approved') && 'publications' || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  review:
+    if: >-
+      github.event_name == 'issues' &&
+      contains(github.event.issue.labels.*.name, 'witness-request') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'witness-approved')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    outputs:
+      approved: ${{ steps.request.outputs.approved }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+      - id: request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python requests_workflow.py review
+
+  witness:
+    needs: review
+    if: needs.review.outputs.approved == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: witness-signing
+    permissions:
+      issues: read
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+      - name: Confirm approval after any wait for the environment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python requests_workflow.py check
+      - name: Compare DNS with the exact public HTTPS file
+        id: observation
+        run: python witness.py observe
+      - name: Check the approved issue has not changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python requests_workflow.py check
+      - name: Sign and timestamp the observation
+        if: steps.observation.outputs.existing != 'true'
+        env:
+          SDPP_WITNESS_PEM: ${{ secrets.SDPP_WITNESS_PEM }}
+          SDPP_WITNESS_PASSPHRASE: ${{ secrets.SDPP_WITNESS_PASSPHRASE }}
+        run: python witness.py sign
+      - name: Verify the signature, timestamp, witness DNSSEC and publisher DNS
+        if: steps.observation.outputs.existing != 'true'
+        run: python witness.py publish
+      - name: Commit the public receipt and signature together
+        if: steps.observation.outputs.existing != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python requests_workflow.py check
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- public/records
+          git commit -m "Publish verified SDPP observation for request #${{ github.event.issue.number }}"
+          gh auth setup-git
+          git push origin HEAD:main
+
+  pages:
+    needs: witness
+    if: >-
+      always() && !cancelled() && github.ref == 'refs/heads/main' &&
+      (needs.witness.result == 'success' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    outputs:
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
+        with:
+          path: public
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
+
+  notify:
+    needs: [review, witness, pages]
+    if: always() && !cancelled() && needs.review.outputs.approved == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+      - name: Check live bytes, link the receipt and close the request
+        if: needs.pages.result == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PAGE_URL: ${{ needs.pages.outputs.url }}
+        run: python requests_workflow.py complete
+      - name: Leave the request open with a link to the failure
+        if: failure() || needs.pages.result != 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python requests_workflow.py failed
