@@ -20,7 +20,7 @@ An open issue, an approval or a Git commit alone is **not** a signed observation
    An edit invalidates approval. A maintainer reviews the domain, selector, full digest and URL and
    applies `witness-approved` to the open issue. The signing environment is not used for intake.
 2. The approved workflow checks the current issue and the reviewer's repository role. The pinned
-   [SDPP reference library](https://github.com/jlavista/SDPP/tree/22c6a33a9d12facda673356807a8942657fe1cde/python)
+   [SDPP reference library](https://github.com/jlavista/SDPP/tree/c6fca57b23572ff43596a01c5d6a3c20016b6c25/python)
    requires a proven unsigned delegation and three matching resolver answers. A reserve resolver
    can replace a transport failure, not a disagreement. The service constructs the HTTPS URL
    itself from the approved `ph`, pins the connection to checked public addresses and validates
