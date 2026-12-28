@@ -21,10 +21,10 @@
   <main>
     <h1>Request a witness for your key record</h1>
     <p>For domains without DNSSEC, this pilot compares the public key record on your website with the answers from three independent DNS resolvers.</p>
-    <p><strong>Requests are public.</strong> Submit only your domain and selector. Never send a document, private key or passphrase. You need a GitHub account.</p>
+    <p><strong>Requests are public.</strong> Submit your domain, DNS selector and full expected <code>ph</code> (the Base64 SHA-512 digest from key generation). Never send a document, private key or passphrase. You need a GitHub account.</p>
     <a class="button" href="https://github.com/jlavista/sdpp-witness/issues/new?template=request.yml">Request a witness on GitHub</a>
     <h2>What happens next</h2>
-    <p>A maintainer reviews the request. The witness then reads your public <code>.txt</code> file directly over HTTPS. If all checks pass, the issue links to a dated JSON receipt and its SDPP signature.</p>
+    <p>A maintainer reviews all three fields. After checking DNS, the witness derives the filename from the approved digest and reads <code>https://DOMAIN/.well-known/sdpp/HASH-STEM.txt</code>. This file must include your domain and selector; do not copy the DNS line. If all checks pass, the issue links to a dated JSON receipt and its SDPP signature.</p>
     <p>This pilot requires a dedicated DNSSEC signing record before it can issue receipts. An open request is not a confirmation. Keep using the <a href="https://sdpp.net/publishers.html#witnesses">existing archive checks</a>.</p>
     <h2>What a receipt means</h2>
     <p>The witness observed a match at a point in time. It does not give your domain DNSSEC, certify your identity or override a later revocation.</p>

@@ -9,7 +9,7 @@ import time
 
 import httpx
 
-from witness import Request
+from witness import Request, check_observation
 
 
 REQUEST = "witness-request"
@@ -45,7 +45,7 @@ def require_approval(event):
     if (current["state"] != "open" or current["id"] != issue["id"] or "pull_request" in current
             or current["body"] != issue["body"] or current["updated_at"] != issue["updated_at"]
             or not {REQUEST, APPROVAL} <= labels(current)):
-        raise ValueError("Request changed. Review the current pair and apply a fresh approval.")
+        raise ValueError("Request changed. Review the domain, selector and full ph and apply a fresh approval.")
     return request
 
 
@@ -64,11 +64,11 @@ def review(event):
     try:
         request = Request.from_issue(issue)
     except ValueError:
-        message = ("Invalid request. Use only the two form fields: a lowercase ASCII public domain "
-                   "and a selector like `key1`. No URLs, paths, files or keys. Edit the issue to try again.")
+        message = ("Invalid request. Enter a lowercase ASCII public domain, a selector like `key1` and the "
+                   "full expected Base64 SHA-512 digest (`ph`, including `==`). No URLs, files or private keys.")
     else:
         message = (f"Awaiting maintainer review of `{request.selector}._sdpp.{request.domain}` "
-                   f"and `{request.url}`. No record has been witnessed yet. "
+                   f"with `ph={request.ph}` at `{request.url}`. No record has been witnessed yet. "
                    "Changing the request requires fresh approval.")
     api("POST", f"{path}/comments", {"body": message})
     return False
@@ -78,7 +78,9 @@ def complete(event, base_url):
     request = require_approval(event)
     url = base_url.rstrip("/") + "/" + request.path.as_posix()
     file = Path("public") / request.path
-    expected = [(url, file.read_bytes()), (url + ".sdpp", file.with_suffix(".json.sdpp").read_bytes())]
+    data = file.read_bytes()
+    check_observation(request, data)
+    expected = [(url, data), (url + ".sdpp", file.with_suffix(".json.sdpp").read_bytes())]
     # Pages may briefly serve a cached 404 after a successful deployment.
     with httpx.Client(follow_redirects=False, timeout=10) as client:
         for attempt in range(6):
@@ -91,9 +93,9 @@ def complete(event, base_url):
     require_approval(event)
     path = f"issues/{request.number}"
     api("POST", f"{path}/comments", {"body": (
-        f"Published the signed observation for `{request.selector}._sdpp.{request.domain}`: "
+        f"Published the signed observation for `{request.selector}._sdpp.{request.domain}` (`ph={request.ph}`): "
         f"[receipt]({url}) and [detached SDPP signature]({url}.sdpp). "
-        "The witness saw the same record over HTTPS and at three resolvers. "
+        "The witness checked the labeled HTTPS file against the approved digest and three DNS answers. "
         "This does not give the publisher DNSSEC or override live revocation.")})
     api("PATCH", path, {"state": "closed", "state_reason": "completed"})
 

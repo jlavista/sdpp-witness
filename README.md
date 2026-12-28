@@ -2,24 +2,30 @@
 
 [Request a witness](https://github.com/jlavista/sdpp-witness/issues/new?template=request.yml)
 for an active signing key on a domain **without DNSSEC**. A GitHub account is required.
-Issues and receipts are public. Enter only the domain and selector, never a document, private key or password.
+Issues and receipts are public. Enter the domain, DNS selector and expected full `ph` from key
+generation (88 standard Base64 characters including `==`, without `ph=`). Never submit a
+document, private key or password.
 
-Publish the SDPP DNS record and serve the identical line at
-`https://DOMAIN/.well-known/sdpp/SELECTOR.txt` first. Use HTTP 200 and
+Publish `v=SDPP1; a=ALGORITHM; ph=DIGEST` in DNS at `SELECTOR._sdpp.DOMAIN`. Serve
+`v=SDPP1; d=DOMAIN; s=SELECTOR; a=ALGORITHM; ph=DIGEST` at
+`https://DOMAIN/.well-known/sdpp/HASH-STEM.txt` first. Include any `; na=SECONDS`
+cutoff in both. The stem is the first 20 lowercase Base32 symbols of the decoded
+SHA-512 digest, in groups of four separated by hyphens. Use HTTP 200 and
 `text/plain`, with no redirect and at most one final LF. No `.pub` file is needed.
 An open issue, an approval or a Git commit alone is **not** a signed observation.
 
 ## What the witness does
 
-1. Opening or editing a labeled request validates the two fields without contacting the publisher.
-   An edit invalidates approval. A maintainer reviews the exact domain, selector and URL and
+1. Opening or editing a labeled request validates all three fields without contacting the publisher.
+   An edit invalidates approval. A maintainer reviews the domain, selector, full digest and URL and
    applies `witness-approved` to the open issue. The signing environment is not used for intake.
 2. The approved workflow checks the current issue and the reviewer's repository role. The pinned
-   [SDPP reference library](https://github.com/jlavista/SDPP/tree/aba64fcabf53eee7a19447d91e3aa27f5b387473/python)
+   [SDPP reference library](https://github.com/jlavista/SDPP/tree/22c6a33a9d12facda673356807a8942657fe1cde/python)
    requires a proven unsigned delegation and three matching resolver answers. A reserve resolver
    can replace a transport failure, not a disagreement. The service constructs the HTTPS URL
-   itself, pins the connection to checked public addresses and compares the complete line,
-   including any retirement cutoff. It refuses revoked, expired, unsupported or ambiguous records.
+   itself from the approved `ph`, pins the connection to checked public addresses and validates
+   the labeled file against the domain, selector, full digest, DNS algorithm and retirement cutoff.
+   It refuses revoked, expired, unsupported or ambiguous records.
 3. After rechecking approval, the signing step requires the dedicated encrypted key for
    `witness1._sdpp.sdpp.net` and verifies its DNSSEC authorization locally. It signs a specific
    `sdpp-key-observation-v1` JSON receipt and obtains an RFC 3161 timestamp. Neither the submitter
@@ -38,16 +44,17 @@ The public URLs under the [Pages site](https://jlavista.github.io/sdpp-witness/)
 Request a new observation in a new issue after a record change. Never reuse a selector.
 
 Download a numbered pair from the issue and keep the `.sdpp` file beside the original JSON.
-With Git and Python 3.12 installed, run from this repository (replace the example issue number):
+With Git and Python 3.12 installed, run from this repository (replace `EXPECTED_PH` and the
+example issue number). The expected digest must come from the original approved request.
 
 ```text
 python -m pip install -r requirements.txt
-python witness.py verify verysimpleprovenance.org key1 12 12.json
+python witness.py verify verysimpleprovenance.org key1 EXPECTED_PH 12 12.json
 ```
 
 This checks the exact subject, issue, designated witness identity, signature, DNSSEC, timestamp
 and the publisher's **current** resolver agreement, without contacting the publisher again.
-The receipt records the exact HTTPS URL, observed TXT line, three resolver names, issue number
+The receipt records the full `ph`, exact HTTPS URL, DNS `record`, labeled `https_record`, three resolver names, issue number
 and observation time in UTC Unix seconds. It is signed by the witness operator, not GitHub
 or the resolvers. A timestamp dates the signed statement, not the network activity itself.
 An observation is not continuous publication, proof of a document's signing time or a DNSSEC
@@ -57,21 +64,24 @@ format or automatically count toward existing archive verification.
 
 ## Operator setup
 
+Publish the pinned SDPP commit before enabling new requests. Preserve existing signed pairs
+as historical evidence. Only receipts that bind the approved fingerprint, exact URL and
+labeled record satisfy the observation checks.
+
 Use a public repository with Issues enabled. Create `witness-request` and `witness-approved`
 labels. Select GitHub Actions as the Pages source. Limit both `github-pages` and
 `witness-signing` environments to branch `main`. Protect changes to code and workflows;
 only trusted maintainers should be able to approve or change what runs with secrets.
 
 Generate a **new** witness key locally in a private, non-synced directory outside this
-repository, using a fresh passphrase and SDPP Preview 6 or later:
+repository, using a fresh passphrase and the updated SDPP CLI:
 
 ```text
 sdpp keygen --domain sdpp.net --selector witness1
-sdpp check-domain sdpp.net witness1
 ```
 
-Between those commands, publish the single line from `witness1.txt` as a DNS TXT record at
-`witness1._sdpp.sdpp.net`. Require `Ready (DNSSEC)`. Keep an encrypted backup. In
+Publish the printed DNS value, **not** the labeled website file, as a DNS TXT record at
+`witness1._sdpp.sdpp.net`. Confirm DNSSEC authorization and keep an encrypted backup. In
 [the witness-signing environment](https://github.com/jlavista/sdpp-witness/settings/environments)
 set `SDPP_WITNESS_PEM` to the complete encrypted, labeled PEM and `SDPP_WITNESS_PASSPHRASE`
 to its passphrase. Never use the site's release key, a DNSSEC zone key or an unencrypted key.

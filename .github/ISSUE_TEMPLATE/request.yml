@@ -6,8 +6,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        **This request is public.** Enter only the domain and selector. Never paste a private key, password or document.
-        Publish the same key record in DNS and at `https://DOMAIN/.well-known/sdpp/SELECTOR.txt` first.
+        **This request is public.** Never paste a private key, password or document.
+        Publish the DNS TXT record and the labeled `https://DOMAIN/.well-known/sdpp/HASH-STEM.txt` file first.
   - type: input
     id: domain
     attributes:
@@ -20,7 +20,14 @@ body:
     id: selector
     attributes:
       label: Selector
-      description: The key name, without .txt.
+      description: The configured DNS selector, not the public filename.
       placeholder: key1
+    validations:
+      required: true
+  - type: input
+    id: ph
+    attributes:
+      label: Expected ph
+      description: The full public SHA-512 digest from key generation, 88 standard Base64 characters ending in ==, without the ph= tag.
     validations:
       required: true
