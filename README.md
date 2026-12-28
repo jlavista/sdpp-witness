@@ -43,6 +43,13 @@ The public URLs under the [Pages site](https://jlavista.github.io/sdpp-witness/)
 `latest.json` and `latest.json.sdpp` are convenience copies, not a guarantee of freshness.
 Request a new observation in a new issue after a record change. Never reuse a selector.
 
+The [current JSON example](public/examples/observation.json) is an unsigned, synthetic
+`example.org` fixture. It shows the required `ph`, `record`, `https_record` and fingerprint-based
+URL. It passes the format and identity checks, but is **not** a signed observation.
+[Receipt 1 for verysimpleprovenance.org](public/records/verysimpleprovenance.org/key1/1.json)
+and its original signature are historical only. A `latest.json` alias pointing to that
+receipt is also historical. Do not use it as input to the current verifier.
+
 Download a numbered pair from the issue and keep the `.sdpp` file beside the original JSON.
 With Git and Python 3.12 installed, run from this repository (replace `EXPECTED_PH` and the
 example issue number). The expected digest must come from the original approved request.

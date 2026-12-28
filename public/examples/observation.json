@@ -1,0 +1,16 @@
+{
+  "domain": "example.org",
+  "https_record": "v=SDPP1; d=example.org; s=key1; a=mldsa87; ph=Mf8FkaJmZy+cj88HurikN3SG5CWS+weI1tqjLmdlaKkX9DBgNSgatU/XGm84+iRe448ueEjdNVzLqMSix2Reyg==",
+  "issue": 9,
+  "observed_at": 1798372800,
+  "ph": "Mf8FkaJmZy+cj88HurikN3SG5CWS+weI1tqjLmdlaKkX9DBgNSgatU/XGm84+iRe448ueEjdNVzLqMSix2Reyg==",
+  "record": "v=SDPP1; a=mldsa87; ph=Mf8FkaJmZy+cj88HurikN3SG5CWS+weI1tqjLmdlaKkX9DBgNSgatU/XGm84+iRe448ueEjdNVzLqMSix2Reyg==",
+  "resolvers": [
+    "cloudflare",
+    "google",
+    "quad9"
+  ],
+  "selector": "key1",
+  "type": "sdpp-key-observation-v1",
+  "url": "https://example.org/.well-known/sdpp/gh7q-lenc-mzts-7hep-z4d3.txt"
+}

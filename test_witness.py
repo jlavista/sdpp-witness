@@ -78,6 +78,19 @@ class Requests(unittest.TestCase):
 
 
 class Observation(unittest.TestCase):
+    def test_current_example_is_canonical_and_old_receipts_are_historical(self):
+        root = Path(__file__).parent / "public"
+        ph = "Mf8FkaJmZy+cj88HurikN3SG5CWS+weI1tqjLmdlaKkX9DBgNSgatU/XGm84+iRe448ueEjdNVzLqMSix2Reyg=="
+        sample = (root / "examples" / "observation.json").read_bytes()
+        checked = witness.check_observation(witness.Request("example.org", "key1", ph, 9), sample)
+        self.assertEqual(checked["ph"], ph)
+        self.assertEqual(checked["https_record"], checked["record"].replace("SDPP1;", "SDPP1; d=example.org; s=key1;"))
+        first = (root / "records" / "verysimpleprovenance.org" / "key1" / "1.json").read_bytes()
+        prior = witness.Request("verysimpleprovenance.org", "key1",
+                                "Y3ydMG+JSYJoIV/38NCccwUA0rgNX+YanTlXirwuyLLO4iECdGo23Q2JdrIgeziDIoe1S+6d6CbTBDG9fZ7okg==", 1)
+        with self.assertRaisesRegex(ValueError, "Unexpected witness receipt"):
+            witness.check_observation(prior, first)
+
     @classmethod
     def setUpClass(cls):
         cls.request = witness.Request.from_issue(event()["issue"])

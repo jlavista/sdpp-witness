@@ -28,6 +28,8 @@
     <p>This pilot requires a dedicated DNSSEC signing record before it can issue receipts. An open request is not a confirmation. Keep using the <a href="https://sdpp.net/publishers.html#witnesses">existing archive checks</a>.</p>
     <h2>What a receipt means</h2>
     <p>The witness observed a match at a point in time. It does not give your domain DNSSEC, certify your identity or override a later revocation.</p>
+    <p>See the <a href="./examples/observation.json">current receipt format (JSON)</a>. This unsigned example uses test data, not a real observation. Compare the public fingerprint <code>ph</code>, DNS <code>record</code> and labeled <code>https_record</code>.</p>
+    <p><strong>Historical only:</strong> <a href="./records/verysimpleprovenance.org/key1/1.json">receipt 1 for verysimpleprovenance.org</a> and <a href="./records/verysimpleprovenance.org/key1/1.json.sdpp">its original signature</a> predate these fields. Neither the numbered receipt nor a <code>latest.json</code> copy of it is current evidence.</p>
   </main>
   <footer><a href="https://github.com/jlavista/sdpp-witness">Source and verification instructions</a> &middot; <a href="https://sdpp.net/">sdpp.net</a></footer>
 </body>
