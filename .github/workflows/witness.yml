@@ -48,38 +48,11 @@ jobs:
           ref: main
           persist-credentials: false
       - uses: ./.github/actions/prepare
-      - name: Confirm approval after any wait for the environment
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python requests_workflow.py check
-      - name: Compare DNS with the exact public HTTPS file
-        id: observation
-        run: python witness.py observe
-      - name: Check the approved issue has not changed
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python requests_workflow.py check
-      - name: Sign and timestamp the observation
-        if: steps.observation.outputs.existing != 'true'
-        env:
-          SDPP_WITNESS_PEM: ${{ secrets.SDPP_WITNESS_PEM }}
-          SDPP_WITNESS_PASSPHRASE: ${{ secrets.SDPP_WITNESS_PASSPHRASE }}
-        run: python witness.py sign
-      - name: Verify the signature, timestamp, witness DNSSEC and publisher DNS
-        if: steps.observation.outputs.existing != 'true'
-        run: python witness.py publish
-      - name: Commit the public receipt and signature together
-        if: steps.observation.outputs.existing != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python requests_workflow.py check
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add -- public/records
-          git commit -m "Publish verified SDPP observation for request #${{ github.event.issue.number }}"
-          gh auth setup-git
-          git push origin HEAD:main
+      - uses: ./.github/actions/observe
+        with:
+          token: ${{ github.token }}
+          signing-key: ${{ secrets.SDPP_WITNESS_PEM }}
+          passphrase: ${{ secrets.SDPP_WITNESS_PASSPHRASE }}
 
   pages:
     needs: witness

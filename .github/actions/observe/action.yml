@@ -1,0 +1,48 @@
+name: Observe and publish one approved SDPP public key
+description: Fetch without signing credentials and sign only a validated observation.
+inputs:
+  token:
+    required: true
+    description: Repository token
+  signing-key:
+    required: true
+    description: Dedicated encrypted witness key
+  passphrase:
+    required: true
+    description: Dedicated witness passphrase
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+      run: python requests_workflow.py check
+    - shell: bash
+      id: observation
+      run: python receipt.py observe
+    - shell: bash
+      if: steps.observation.outputs.existing != 'true'
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+      run: python requests_workflow.py check
+    - shell: bash
+      if: steps.observation.outputs.existing != 'true'
+      env:
+        SDPP_WITNESS_PEM: ${{ inputs.signing-key }}
+        SDPP_WITNESS_PASSPHRASE: ${{ inputs.passphrase }}
+      run: python receipt.py sign
+    - shell: bash
+      if: steps.observation.outputs.existing != 'true'
+      run: python receipt.py publish
+    - shell: bash
+      if: steps.observation.outputs.existing != 'true'
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+      run: |
+        python requests_workflow.py check
+        git config user.name 'github-actions[bot]'
+        git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+        git add -- public/records
+        git commit -m "Publish verified SDPP observation from run $GITHUB_RUN_ID"
+        gh auth setup-git
+        git push origin HEAD:main

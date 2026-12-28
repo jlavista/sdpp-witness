@@ -1,5 +1,7 @@
 import base64
 import copy
+import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import time
@@ -9,6 +11,8 @@ from unittest.mock import Mock, patch
 import sdpp
 
 import requests_workflow as workflow
+import receipt
+import submit
 import witness
 
 
@@ -31,6 +35,52 @@ def event():
 
 
 class Requests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, {"GITHUB_TRIGGERING_ACTOR": "reviewer"}))
+
+    def test_worker_cannot_redirect_the_local_dispatch(self):
+        plan = {"status": "prepared", "repo": "elsewhere", "workflow": "direct-witness.yml", "ref": "main",
+                "inputs": {"domain": "example.org", "selector": "key1"}}
+        with patch.object(submit.httpx, "post") as post, patch.object(submit.subprocess, "run") as run:
+            post.return_value.json.return_value = plan
+            with self.assertRaises(ValueError):
+                submit.submit("example.org", "key1")
+            run.assert_not_called()
+            plan["repo"] = "jlavista/sdpp-witness"
+            submit.submit("example.org", "key1")
+            self.assertEqual(json.loads(run.call_args.kwargs["input"]), plan["inputs"])
+
+    def test_app_is_disabled_by_default_and_must_match_the_original_actor(self):
+        dispatch = {"sender": {"login": "app[bot]", "type": "Bot", "id": 42},
+                    "inputs": {"domain": "example.org", "selector": "key1"}}
+        env = {"GITHUB_ACTOR": "app[bot]", "GITHUB_TRIGGERING_ACTOR": "app[bot]", "GITHUB_RUN_ID": "23",
+               "GITHUB_ACTOR_ID": "42", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_REPOSITORY": "jlavista/sdpp-witness",
+               "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main"}
+        with patch.dict(os.environ, env, clear=True):
+            with self.assertRaises(ValueError):
+                workflow.require_dispatch(dispatch)
+            os.environ["WITNESS_APP_BOT_ID"] = "42"
+            self.assertTrue(workflow.require_dispatch(dispatch).worker)
+            os.environ["GITHUB_RUN_ATTEMPT"] = "2"
+            with self.assertRaises(ValueError):
+                workflow.require_dispatch(dispatch)
+
+    def test_both_maintainers_and_main_required_for_direct_runs(self):
+        dispatch = {"sender": {"login": "operator", "type": "User"}, "inputs": {"domain": "example.org", "selector": "key1"}}
+        env = {"GITHUB_ACTOR": "operator", "GITHUB_TRIGGERING_ACTOR": "again", "GITHUB_RUN_ID": "23",
+               "GITHUB_REPOSITORY": "jlavista/sdpp-witness", "GITHUB_EVENT_NAME": "workflow_dispatch",
+               "GITHUB_REF": "refs/heads/main"}
+        with patch.dict(os.environ, env), patch.object(workflow, "api") as api:
+            for roles in (["admin", "write"], ["triage", "maintain"]):
+                api.side_effect = [{"role_name": role} for role in roles]
+                with self.assertRaises(ValueError):
+                    workflow.require_dispatch(dispatch)
+            api.side_effect = [{"role_name": "maintain"}, {"role_name": "admin"}]
+            self.assertEqual(workflow.require_dispatch(dispatch), receipt.Subject("example.org", "key1", "run-23"))
+            os.environ["GITHUB_REF"] = "refs/heads/other"
+            with self.assertRaises(ValueError):
+                workflow.require_dispatch(dispatch)
+
     def test_open_and_edit_never_approve(self):
         for action in ("opened", "edited"):
             data = event()
@@ -104,6 +154,9 @@ class Observation(unittest.TestCase):
     def setUp(self):
         self.dns_query = self.enterContext(patch.object(witness.doh, "agreement", return_value=self.answer))
         self.fetch = self.enterContext(patch.object(witness.doh, "fetch_https_key", return_value=self.labeled.encode() + b"\n"))
+        self.pub = sdpp.public_key_file(PUBLIC, "example.org", "key1").encode()
+        self.key_fetch = self.enterContext(patch.object(witness.doh, "_fetch", return_value=self.pub))
+        self.subject = receipt.Subject.from_issue(event()["issue"])
 
     def test_dns_must_qualify_before_contacting_the_publisher(self):
         for a in (sdpp.Answer((self.line,), "secure"), sdpp.Answer((), "indeterminate", problem="disagreement"),
@@ -136,82 +189,106 @@ class Observation(unittest.TestCase):
         self.assertEqual(item["ph"], PH)
         self.assertEqual(item["resolvers"], list(self.answer.resolvers))
 
+    def test_capture_binds_exact_files_and_rejects_wrong_key_before_signing(self):
+        direct = receipt.Subject("example.org", "key1", "run-7")
+        data = receipt.capture(direct)
+        item = receipt.check(direct, data)
+        self.assertEqual(item["ph_source"], "dns")
+        self.assertEqual(base64.b64decode(item["public_key_base64"]), self.pub)
+        self.assertEqual(base64.b64decode(item["record_base64"]), self.fetch.return_value)
+        self.key_fetch.assert_called_once_with("example.org", "/.well-known/sdpp/" + sdpp.key_file_stem(PH) + ".pub",
+                                               4096, 8, "SDPP public key", media_type=None, exact_url=True)
+        with self.assertRaises(ValueError):
+            receipt.check(self.subject, data)
+        self.fetch.reset_mock()
+        with self.assertRaises(ValueError):
+            receipt.capture(receipt.Subject("example.org", "key1", "run-7", OTHER_PH))
+        self.fetch.assert_not_called()
+        for value in (self.pub.replace(b"key1", b"key2"), self.pub + b"\n", self.fetch.return_value,
+                      sdpp.public_key_file(sdpp.public_key(self.key), "example.org", "key1").encode()):
+            self.key_fetch.return_value = value
+            with self.assertRaises(ValueError):
+                receipt.capture(direct)
+
     def test_only_the_dedicated_dnssec_key_can_sign(self):
-        obs = witness.observe(self.request)
-        data = witness.encode(obs)
+        data = receipt.capture(self.subject)
+        obs = json.loads(data)
         with patch.object(witness.doh, "lookup") as lookup:
             for pem in ("", sdpp.export_private_key(self.key, *witness.WITNESS),
                         sdpp.export_private_key(self.key, "sdpp.net", "pq1", "temporary")):
                 with self.assertRaises(ValueError):
-                    witness.sign(self.request, data, pem, "temporary")
+                    receipt.sign(self.subject, data, pem, "temporary")
             for change in ({"selector": "key2"}, {"observed_at": 1}, {"observed_at": int(time.time()) + 99},
-                           {"url": "https://other.org/"}, {"issue": 10}, {"ph": OTHER_PH},
-                           {"record": self.line.replace(PH, OTHER_PH)}, {"https_record": self.line},
-                           {"https_record": self.labeled.replace(PH, OTHER_PH)},
-                           {"https_record": self.labeled.replace("key1", "key2")}):
+                           {"public_key_url": "https://other.org/"}, {"request": "issue-10"}, {"ph": OTHER_PH},
+                           {"record": self.line.replace(PH, OTHER_PH)}, {"record_base64": "YWJj"},
+                           {"public_key_base64": "YWJj"}, {"ph_source": "dns"}, {"extra": True}):
                 with self.assertRaises(ValueError):
-                    witness.sign(self.request, witness.encode(obs | change), self.pem, "temporary")
+                    receipt.sign(self.subject, witness.encode(obs | change), self.pem, "temporary")
             lookup.assert_not_called()
             for answer in (sdpp.Answer(self.dns.txt, "insecure"), sdpp.Answer((self.line,), "secure")):
                 lookup.return_value = answer
                 with self.assertRaisesRegex(ValueError, "DNSSEC"):
-                    witness.sign(self.request, data, self.pem, "temporary")
+                    receipt.sign(self.subject, data, self.pem, "temporary")
             lookup.assert_called_with("witness1._sdpp.sdpp.net", local_dnssec=True)
 
-    def test_real_detached_signature_and_timestamp_requirement(self):
-        data = witness.encode(witness.observe(self.request))
+    def test_real_embedded_signature_and_timestamp_requirement(self):
+        data = receipt.capture(self.subject)
         with patch.object(witness.doh, "lookup", return_value=self.dns), \
-                patch.object(witness.tsa.Client, "fetch", side_effect=lambda query, accept: ("test", accept(b"token"))), \
-                patch.object(sdpp, "timestamp_attach", side_effect=lambda raw, *_: raw):
-            raw = witness.sign(self.request, data, self.pem, "temporary")
-        self.assertTrue(sdpp.verify_offline(data, sidecar=raw)[0].valid)
-        self.assertFalse(sdpp.verify_offline(data + b" ", sidecar=raw)[0].valid)
+                patch.object(receipt.tsa.Client, "fetch", side_effect=lambda query, accept: ("test", accept(b"token"))), \
+                patch.object(sdpp, "timestamp_attach", side_effect=lambda raw, *_, **kw: raw):
+            raw = receipt.sign(self.subject, data, self.pem, "temporary")
+        self.assertTrue(sdpp.verify_offline(raw, filename="test.json")[0].valid)
+        self.assertFalse(sdpp.verify_offline(raw + b" ", filename="test.json")[0].valid)
+        self.assertEqual(sdpp.strip_embedded(raw, filename="test.json"), data)
         self.dns_query.return_value = self.dns
         with self.assertRaisesRegex(ValueError, "trusted timestamp"):
-            witness.verify_receipt(self.request, data, raw)
+            receipt.verify(self.subject, raw)
 
     def test_verify_before_publication_and_preserve_prior_observations(self):
-        obs = witness.observe(self.request)
+        data = receipt.capture(self.subject)
+        obs = json.loads(data)
+        signed = sdpp.sign_embedded(data, *witness.WITNESS, self.key, filename="receipt.json")
         result = sdpp.Result(sdpp.VERIFIED_DNSSEC, "ok", *witness.WITNESS,
                              time_evidence=sdpp.TimeEvidence("trusted", 1, obs["observed_at"]))
         root = Path(self.enterContext(TemporaryDirectory()))
-        with patch.object(sdpp, "verify", return_value=sdpp.Report("detached", [result], 1, 0)) as verify:
+        with patch.object(sdpp, "verify", return_value=sdpp.Report("json", [result], 1, 0)) as verify:
             self.dns_query.return_value = sdpp.Answer((self.line + "; na=2000000000",), "insecure", self.answer.resolvers)
             with self.assertRaisesRegex(ValueError, "differs"):
-                witness.publish(root, self.request, witness.encode(obs), b"signature")
-            self.assertFalse((root / self.request.path).exists())
+                receipt.publish(root, self.subject, signed)
+            self.assertFalse((root / self.subject.path).exists())
             self.dns_query.return_value = self.answer
-            witness.publish(root, self.request, witness.encode(obs), b"signature")
-            verify.assert_called_with(witness.encode(obs), sidecar=b"signature", local_dnssec=True,
+            receipt.publish(root, self.subject, signed)
+            verify.assert_called_with(signed, filename="observation.json", local_dnssec=True,
                                       witnesses=(), tsa_roots="public")
             with self.assertRaises(FileExistsError):
-                witness.publish(root, self.request, witness.encode(obs), b"replaced")
-            other = witness.Request("example.org", "key1", PH, 11)
-            witness.publish(root, other, witness.encode(obs | {"issue": 11}), b"second")
-            self.assertEqual((root / self.request.path).with_suffix(".json.sdpp").read_bytes(), b"signature")
-            self.assertEqual((root / other.path).with_name("latest.json.sdpp").read_bytes(), b"second")
+                receipt.publish(root, self.subject, signed)
+            self.assertEqual((root / self.subject.path).read_bytes(), signed)
+            self.assertEqual(list((root / self.subject.path).parent.iterdir()), [root / self.subject.path])
+            (root / self.request.path).with_name("11.json").write_bytes(b"historical")
+            with self.assertRaises(FileExistsError):
+                receipt.Subject("example.org", "key1", "issue-11", PH).check_unused(root)
 
-    def test_close_only_after_both_live_files_match(self):
-        path = Path(self.enterContext(TemporaryDirectory())) / "records" / "example.org" / "key1" / "9.json"
+    def test_close_only_after_signed_live_file_matches_and_verifies(self):
+        path = Path(self.enterContext(TemporaryDirectory())) / self.subject.path
         path.parent.mkdir(parents=True)
-        obs = witness.observe(self.request)
-        receipt = witness.encode(obs)
-        path.write_bytes(witness.encode(obs | {"ph": OTHER_PH}))
-        path.with_suffix(".json.sdpp").write_bytes(b"signature")
+        url = "https://jlavista.github.io/sdpp-witness/"
+        path.write_bytes(b"signed")
         with patch.object(workflow, "Path", return_value=path.parents[3]), \
                 patch.object(workflow, "require_approval", return_value=self.request), \
                 patch.object(workflow, "api") as api, patch.object(workflow.time, "sleep"), \
+                patch.object(receipt, "verify") as verify, \
                 patch.object(workflow.httpx, "Client") as client:
             get = client.return_value.__enter__.return_value.get
-            with self.assertRaises(ValueError):
-                workflow.complete(event(), "https://example.net/")
-            get.assert_not_called()
-            path.write_bytes(receipt)
-            get.return_value = Mock(status_code=200, content=receipt)
+            get.return_value = Mock(status_code=200, content=b"stale")
             with self.assertRaisesRegex(RuntimeError, "did not match"):
-                workflow.complete(event(), "https://example.net/")
+                workflow.complete(event(), url)
+            verify.assert_not_called()
+            get.return_value = Mock(status_code=200, content=b"signed")
+            verify.side_effect = ValueError("invalid")
+            with self.assertRaises(ValueError):
+                workflow.complete(event(), url)
             api.assert_not_called()
-            get.side_effect = [Mock(status_code=200, content=receipt), Mock(status_code=200, content=b"signature")]
-            workflow.complete(event(), "https://example.net/")
-            self.assertIn("https://example.net/records/example.org/key1/9.json.sdpp", api.call_args_list[0].args[2]["body"])
+            verify.side_effect = None
+            workflow.complete(event(), url)
+            self.assertIn(url + "records/example.org/key1/issue-9.json", api.call_args_list[0].args[2]["body"])
             self.assertEqual(api.call_args.args, ("PATCH", "issues/9", {"state": "closed", "state_reason": "completed"}))

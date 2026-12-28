@@ -1,0 +1,11 @@
+{
+  "name": "sdpp-witness-request",
+  "main": "index.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "ratelimits": [
+    { "name": "REQUESTS", "namespace_id": "74108", "simple": { "limit": 10, "period": 60 } }
+  ]
+}

@@ -9,7 +9,8 @@ import time
 
 import httpx
 
-from witness import Request, check_observation
+import receipt
+from witness import Request
 
 
 REQUEST = "witness-request"
@@ -31,6 +32,32 @@ def labels(issue):
     return {label["name"] for label in issue["labels"]}
 
 
+def require_maintainers(*actors):
+    for actor in dict.fromkeys(actors):
+        if not actor or "/" in actor:
+            raise ValueError("Invalid GitHub actor")
+        permission = api("GET", f"collaborators/{actor}/permission")
+        if permission["role_name"] not in {"admin", "maintain"}:
+            raise ValueError("Only a repository maintainer can approve an observation")
+
+
+def require_dispatch(event):
+    if (os.environ["GITHUB_REPOSITORY"] != "jlavista/sdpp-witness"
+            or os.environ["GITHUB_REF"] != "refs/heads/main"
+            or os.environ["GITHUB_EVENT_NAME"] != "workflow_dispatch"
+            or event["sender"]["login"] != os.environ["GITHUB_ACTOR"]):
+        raise ValueError("Expected a maintainer dispatch on main")
+    if event["sender"]["type"] == "Bot":
+        actor_id = os.environ["GITHUB_ACTOR_ID"]
+        if (not actor_id.isdecimal() or actor_id != os.environ.get("WITNESS_APP_BOT_ID")
+                or actor_id != str(event["sender"]["id"]) or os.environ["GITHUB_RUN_ATTEMPT"] != "1"
+                or os.environ["GITHUB_TRIGGERING_ACTOR"] != os.environ["GITHUB_ACTOR"]):
+            raise ValueError("Unapproved Worker identity or re-run")
+    else:
+        require_maintainers(os.environ["GITHUB_ACTOR"], os.environ["GITHUB_TRIGGERING_ACTOR"])
+    return receipt.event_subject(event)
+
+
 def require_approval(event):
     issue = event["issue"]
     if (event["action"] != "labeled" or event["label"]["name"] != APPROVAL
@@ -38,9 +65,7 @@ def require_approval(event):
         raise ValueError("Expected a labeled witness issue")
     request = Request.from_issue(issue)
     sender = event["sender"]["login"]
-    permission = api("GET", f"collaborators/{sender}/permission")
-    if permission["role_name"] not in {"admin", "maintain"}:
-        raise ValueError("Only a repository maintainer can approve an observation")
+    require_maintainers(sender, os.environ.get("GITHUB_TRIGGERING_ACTOR", sender))
     current = api("GET", f"issues/{request.number}")
     if (current["state"] != "open" or current["id"] != issue["id"] or "pull_request" in current
             or current["body"] != issue["body"] or current["updated_at"] != issue["updated_at"]
@@ -69,33 +94,38 @@ def review(event):
     else:
         message = (f"Awaiting maintainer review of `{request.selector}._sdpp.{request.domain}` "
                    f"with `ph={request.ph}` at `{request.url}`. No record has been witnessed yet. "
+                   "Publish both the labeled `.txt` record and the matching `.pub` key. "
                    "Changing the request requires fresh approval.")
     api("POST", f"{path}/comments", {"body": message})
     return False
 
 
-def complete(event, base_url):
-    request = require_approval(event)
-    url = base_url.rstrip("/") + "/" + request.path.as_posix()
-    file = Path("public") / request.path
-    data = file.read_bytes()
-    check_observation(request, data)
-    expected = [(url, data), (url + ".sdpp", file.with_suffix(".json.sdpp").read_bytes())]
+def confirm_live(subject, base_url):
+    if base_url.rstrip("/") != "https://jlavista.github.io/sdpp-witness":
+        raise ValueError("Unexpected Pages URL")
+    url = base_url.rstrip("/") + "/" + subject.path.as_posix()
+    data = (Path("public") / subject.path).read_bytes()
     # Pages may briefly serve a cached 404 after a successful deployment.
     with httpx.Client(follow_redirects=False, timeout=10) as client:
         for attempt in range(6):
-            if all((response := client.get(link)).status_code == 200 and response.content == data
-                   for link, data in expected):
-                break
+            response = client.get(url)
+            if response.status_code == 200 and response.content == data:
+                receipt.verify(subject, response.content)
+                return url
             if attempt == 5:
-                raise RuntimeError("Published receipt or signature did not match the committed bytes")
+                raise RuntimeError("Published receipt did not match the committed bytes")
             time.sleep(5)
+
+
+def complete(event, base_url):
+    request = require_approval(event)
+    url = confirm_live(receipt.Subject.from_issue(event["issue"]), base_url)
     require_approval(event)
     path = f"issues/{request.number}"
     api("POST", f"{path}/comments", {"body": (
         f"Published the signed observation for `{request.selector}._sdpp.{request.domain}` (`ph={request.ph}`): "
-        f"[receipt]({url}) and [detached SDPP signature]({url}.sdpp). "
-        "The witness checked the labeled HTTPS file against the approved digest and three DNS answers. "
+        f"[JSON receipt with the embedded SDPP signature]({url}). "
+        "The witness checked both HTTPS files against the approved digest and three DNS answers. "
         "This does not give the publisher DNSSEC or override live revocation.")})
     api("PATCH", path, {"state": "closed", "state_reason": "completed"})
 
@@ -108,7 +138,15 @@ def main():
             with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
                 output.write("approved=true\n")
     elif command == "check":
-        require_approval(event)
+        if os.environ["GITHUB_EVENT_NAME"] == "issues":
+            require_approval(event)
+        else:
+            require_dispatch(event)
+    elif command == "confirm":
+        subject = require_dispatch(event)
+        url = confirm_live(subject, os.environ["PAGE_URL"])
+        with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as out:
+            out.write(f"[Verified signed observation]({url})\n")
     elif command == "complete":
         complete(event, os.environ["PAGE_URL"])
     elif command == "failed":

@@ -4,3 +4,7 @@ __pycache__/
 *.pem
 .env
 .env.*
+node_modules/
+.wrangler/
+.dev.vars*
+dist/

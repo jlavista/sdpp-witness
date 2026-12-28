@@ -1,0 +1,81 @@
+name: Witness a public key
+on:
+  workflow_dispatch:
+    inputs:
+      domain:
+        description: Public domain without DNSSEC
+        type: string
+        required: true
+      selector:
+        description: DNS selector (key locator)
+        type: string
+        required: true
+      expected_ph:
+        description: Optional full Base64 public key fingerprint to require
+        type: string
+        default: ''
+permissions: {}
+env:
+  WITNESS_APP_BOT_ID: ${{ vars.WITNESS_APP_BOT_ID }}
+concurrency:
+  group: publications
+  cancel-in-progress: false
+jobs:
+  authorize:
+    if: github.ref == 'refs/heads/main' && github.repository == 'jlavista/sdpp-witness'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+      - run: python requests_workflow.py check
+        env:
+          GH_TOKEN: ${{ github.token }}
+  witness:
+    needs: authorize
+    environment: witness-signing
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+      - uses: ./.github/actions/observe
+        with:
+          token: ${{ github.token }}
+          signing-key: ${{ secrets.SDPP_WITNESS_PEM }}
+          passphrase: ${{ secrets.SDPP_WITNESS_PASSPHRASE }}
+  pages:
+    needs: witness
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b
+        with:
+          path: public
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346
+      - uses: ./.github/actions/prepare
+      - run: python requests_workflow.py confirm
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PAGE_URL: ${{ steps.deploy.outputs.page_url }}

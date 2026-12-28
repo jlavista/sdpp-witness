@@ -7,7 +7,8 @@ body:
     attributes:
       value: |
         **This request is public.** Never paste a private key, password or document.
-        Publish the DNS TXT record and the labeled `https://DOMAIN/.well-known/sdpp/HASH-STEM.txt` file first.
+        Publish DNS and both labeled files at `https://DOMAIN/.well-known/sdpp/` first:
+        `HASH-STEM.txt` and `HASH-STEM.pub`. Both public files will be stored in one signed JSON receipt.
   - type: input
     id: domain
     attributes:

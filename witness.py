@@ -1,19 +1,25 @@
-"""Observe a public SDPP record and issue a detached, timestamped witness receipt."""
+"""Observe public SDPP records and verify current and historical receipts."""
 
 from dataclasses import dataclass
 import json
-import os
 from pathlib import Path
 import re
 import sys
 import time
 
 import sdpp
-from sdpp import core, doh, tsa
+from sdpp import core, doh
 
 
 WITNESS = ("sdpp.net", "witness1")
 PROFILE = "sdpp-key-observation-v1"
+
+
+def check_subject(domain, selector):
+    sdpp.dns_name(domain, selector)
+    if (domain.endswith(doh.LOCAL_SUFFIXES) or domain == "home.arpa"
+            or domain == WITNESS[0] or domain.endswith("." + WITNESS[0])):
+        raise ValueError("Expected an independent public publisher domain")
 
 
 @dataclass(frozen=True)
@@ -24,10 +30,9 @@ class Request:
     number: int
 
     def __post_init__(self):
-        sdpp.dns_name(self.domain, self.selector)
+        check_subject(self.domain, self.selector)
         sdpp.key_file_stem(self.ph)
-        if (type(self.number) is not int or self.number < 1 or self.domain.endswith(doh.LOCAL_SUFFIXES)
-                or self.domain == "home.arpa" or self.domain == WITNESS[0]):
+        if type(self.number) is not int or self.number < 1:
             raise ValueError("Expected a public publisher domain and issue number")
 
     @classmethod
@@ -48,22 +53,32 @@ class Request:
         return Path("records", self.domain, self.selector, f"{self.number}.json")
 
 
-def active_record(request, txt):
+def active_key(txt):
     try:
         algorithm, fingerprint, line, cutoff = core.key_record(txt)
     except sdpp.DiscoveryError as exc:
         raise ValueError("Expected a single valid DNS record") from exc
     if algorithm not in sdpp.ALGORITHMS or fingerprint is None or (cutoff is not None and cutoff <= time.time()):
         raise ValueError("The selector must have a supported, active key")
-    if core.b64(fingerprint) != request.ph:
+    return algorithm, core.b64(fingerprint), line
+
+
+def active_record(request, txt):
+    _, ph, line = active_key(txt)
+    if ph != request.ph:
         raise ValueError("DNS key hash mismatch with approved ph")
     return line
 
 
-def current_record(request):
-    answer = doh.agreement(sdpp.dns_name(request.domain, request.selector))
+def agreement(domain, selector):
+    answer = doh.agreement(sdpp.dns_name(domain, selector))
     if answer.problem or answer.state != "insecure" or len(set(answer.resolvers)) != 3:
         raise ValueError("Expected three agreeing resolvers and a proven unsigned delegation")
+    return answer
+
+
+def current_record(request):
+    answer = agreement(request.domain, request.selector)
     return active_record(request, answer.txt), answer.resolvers
 
 
@@ -107,10 +122,7 @@ def check_observation(request, data):
     return item
 
 
-def sign(request, data, pem, passphrase):
-    item = check_observation(request, data)
-    if time.time() - item["observed_at"] > 300:
-        raise ValueError("Observation expired before signing; repeat the checks")
+def witness_key(pem, passphrase):
     if not pem or not passphrase:
         raise ValueError("The protected witness signing environment is not configured")
     label = sdpp.key_file_label(pem)
@@ -121,15 +133,10 @@ def sign(request, data, pem, passphrase):
     if (answer.problem or answer.state != "secure"
             or core.key_record(answer.txt)[2] != sdpp.dns_txt_record(sdpp.public_key(key))):
         raise ValueError("Witness key not confirmed by DNSSEC")
-    signature = sdpp.sign_detached(data, *WITNESS, key)
-    query = sdpp.timestamp_request(signature)
-    _, stamped = tsa.Client().fetch(query, lambda response: sdpp.timestamp_attach(signature, query, response, "public"))
-    return stamped
+    return key
 
 
-def verify_receipt(request, data, signature):
-    item = check_observation(request, data)
-    report = sdpp.verify(data, sidecar=signature, local_dnssec=True, witnesses=(), tsa_roots="public")
+def check_proof(request, item, report):
     if len(report.records) != 1:
         raise ValueError("Expected one witness signature")
     result = report.records[0]
@@ -138,24 +145,16 @@ def verify_receipt(request, data, signature):
             or not proof or proof.status != "trusted" or proof.trusted_time is None
             or abs(proof.trusted_time - item["observed_at"]) > 600):
         raise ValueError("Expected the designated DNSSEC witness and a trusted timestamp near the observation")
-    if current_record(request)[0] != item["record"]:
+    answer = agreement(request.domain, request.selector)
+    if active_key(answer.txt)[2] != item["record"]:
         raise ValueError("The publisher's current DNS record differs from the receipt")
     return item
 
 
-def publish(root, request, data, signature):
-    verify_receipt(request, data, signature)
-    path = root / request.path
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.with_suffix(".json.sdpp").exists():
-        raise FileExistsError("The numbered signature already exists")
-    # The numbered pair is immutable. Only the convenience aliases move.
-    for target in (path, path.with_name("latest.json")):
-        mode = "xb" if target == path else "wb"
-        with target.open(mode) as receipt:
-            receipt.write(data)
-        with target.with_suffix(".json.sdpp").open(mode) as sidecar:
-            sidecar.write(signature)
+def verify_receipt(request, data, signature):
+    item = check_observation(request, data)
+    report = sdpp.verify(data, sidecar=signature, local_dnssec=True, witnesses=(), tsa_roots="public")
+    return check_proof(request, item, report)
 
 
 def main():
@@ -167,25 +166,7 @@ def main():
         print(f"Verified witness observation of {request.url} at {item['observed_at']}; live DNS agrees.")
         return
 
-    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
-    request = Request.from_issue(event["issue"])
-    data_file = Path(os.environ["RUNNER_TEMP"]) / "observation.json"
-    if command == "observe":
-        existing = Path("public") / request.path
-        if existing.exists():
-            verify_receipt(request, existing.read_bytes(), existing.with_suffix(".json.sdpp").read_bytes())
-            with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
-                output.write("existing=true\n")
-            return
-        data_file.write_bytes(encode(observe(request)))
-    elif command == "sign":
-        data = data_file.read_bytes()
-        signature = sign(request, data, os.environ.pop("SDPP_WITNESS_PEM"), os.environ.pop("SDPP_WITNESS_PASSPHRASE"))
-        data_file.with_suffix(".json.sdpp").write_bytes(signature)
-    elif command == "publish":
-        publish(Path("public"), request, data_file.read_bytes(), data_file.with_suffix(".json.sdpp").read_bytes())
-    else:
-        raise SystemExit("Expected observe, sign, publish or verify DOMAIN SELECTOR PH ISSUE FILE")
+    raise SystemExit("Expected verify DOMAIN SELECTOR PH ISSUE FILE for a historical v1 pair")
 
 
 if __name__ == "__main__":
