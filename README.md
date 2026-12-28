@@ -69,10 +69,11 @@ For a specific expected key, use the workflow form and set `expected_ph` as well
 Download `records/DOMAIN/SELECTOR/run-RUN_ID.json` or `records/DOMAIN/SELECTOR/issue-N.json`
 from the [Pages site](https://jlavista.github.io/sdpp-witness/). Keep the original bytes.
 Use the [SDPP file verifier](https://sdpp.net/verify-file.html) and check for `sdpp.net`
-and `witness1`. For the full witness checks, replace `123` with the actual run ID:
+and `witness1`. To check the [published example](https://jlavista.github.io/sdpp-witness/records/verysimpleprovenance.org/key1/run-52316365442.json)
+against both the signature and the publisher's current DNS, run:
 
 ```text
-python receipt.py verify verysimpleprovenance.org key1 run-123 run-123.json
+python receipt.py verify verysimpleprovenance.org key1 run-52316365442 public/records/verysimpleprovenance.org/key1/run-52316365442.json
 ```
 
 For an issue or a fingerprint-pinned dispatch, add `--expected-ph EXPECTED_PH` from
