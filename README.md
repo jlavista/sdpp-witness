@@ -55,7 +55,7 @@ Wait for a verified link in the run summary before relying on it.
    An edit invalidates approval. A maintainer reviews the domain, selector, full digest and URL and
    applies `witness-approved` to the open issue. The signing environment is not used for intake.
 2. The approved workflow checks the current issue and the reviewer's repository role. The pinned
-   [SDPP reference library](https://github.com/jlavista/SDPP/tree/21bea39ec274896cb9f8928481a819587c4d4727/python)
+   [SDPP reference library](https://github.com/jlavista/SDPP/tree/00a362d1db437b2b1c3d1226dc17f711c4e84802/python)
    requires a proven unsigned delegation and three matching resolver answers. A reserve resolver
    can replace a transport failure, not a disagreement. The service constructs the HTTPS URL
    itself, pins the connection to checked public addresses and checks the domain, selector,
