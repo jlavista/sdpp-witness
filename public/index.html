@@ -30,6 +30,9 @@
     <p>Maintainers can also <a href="https://github.com/jlavista/sdpp-witness#maintainers-domain-and-locator">request an observation by domain and DNS selector</a>. An open request is not a confirmation. Keep using the <a href="https://sdpp.net/publishers.html#witnesses">existing archive checks</a>.</p>
     <h2>What a signed copy means</h2>
     <p>The witness signs the publisher bytes with the source URL and signing time. The request, observation time and resolver diagnostics are not signed. A trusted timestamp dates the signature, not the fetch. The pilot does not automatically count as independent, give your domain DNSSEC or override revocation.</p>
+    <h2>Compare the two files</h2>
+    <p>Here is the <a href="https://verysimpleprovenance.org/.well-known/sdpp/mn6j-2mdp-rfey-e2bb-l737.json">publisher's original JSON</a> for <code>verysimpleprovenance.org</code>, selector <code>key1</code>. The <a href="https://web.archive.org/web/20261229035748id_/https://verysimpleprovenance.org/.well-known/sdpp/mn6j-2mdp-rfey-e2bb-l737.json" rel="noreferrer">Wayback capture</a> preserved those bytes.</p>
+    <p><a href="./records/verysimpleprovenance.org/key1/run-52451296949.json" download>Download the signed copy</a> and open it in the <a href="https://sdpp.net/verify-file.html#files">SDPP verifier</a>. The extra <code>$sdpp</code> field identifies <code>sdpp.net</code> as the witness. The publisher's key is unchanged.</p>
     <h2>Historical files</h2>
     <p>The <a href="./records/verysimpleprovenance.org/key1/run-52316365442.json" download>earlier signed receipt</a> for <code>verysimpleprovenance.org</code>, selector <code>key1</code>, covers two legacy files from <a href="https://github.com/jlavista/sdpp-witness/actions/runs/52316365442">this run</a>, not the new JSON URL.</p>
     <p>The <a href="./examples/observation.json">earlier v1 example</a> is unsigned test data, not a real observation.</p>

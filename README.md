@@ -77,6 +77,14 @@ Wait for a verified link in the run summary before relying on it.
 
 ## Verify an observation
 
+Compare the [original JSON](https://verysimpleprovenance.org/.well-known/sdpp/mn6j-2mdp-rfey-e2bb-l737.json)
+and the [signed copy](https://jlavista.github.io/sdpp-witness/records/verysimpleprovenance.org/key1/run-52451296949.json)
+from [run 52451296949](https://github.com/jlavista/sdpp-witness/actions/runs/52451296949).
+
+```text
+python receipt.py verify verysimpleprovenance.org key1 run-52451296949 public/records/verysimpleprovenance.org/key1/run-52451296949.json
+```
+
 Download `records/DOMAIN/SELECTOR/run-RUN_ID.json` or `records/DOMAIN/SELECTOR/issue-N.json`
 from the [Pages site](https://jlavista.github.io/sdpp-witness/). Keep the original bytes.
 Use the [SDPP file verifier](https://sdpp.net/verify-file.html) for a general signature
