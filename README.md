@@ -1,26 +1,33 @@
 # SDPP witness pilot
 
-This pilot observes a domain's public key and its matching DNS and HTTPS records.
-The output is **one JSON file** containing both exact public files and an embedded,
-timestamped SDPP signature by `sdpp.net` (selector `witness1`).
-It covers a point in time. The witness is not a new trust anchor.
+This pilot publishes **a signed copy of the publisher's SDPP JSON**, not a receipt
+envelope. Removing the embedded `sdpp.net` / `witness1` signature restores the
+exact HTTPS response body. The signature binds those bytes, the source URL (`u`)
+and signing time (`t`). Request details, observation time and resolver diagnostics
+are separate, unsigned workflow data. The witness is not a new trust anchor.
 
 ## Request an observation
 
 [Request a witness](https://github.com/jlavista/sdpp-witness/issues/new?template=request.yml)
-for an active signing key on a domain **without DNSSEC**. A GitHub account is required.
+for a signing key or revocation on a domain **without DNSSEC**. A GitHub account is required.
 Issues and receipts are public. Enter the domain, DNS selector and expected full `ph` from key
 generation (88 standard Base64 characters including `==`, without `ph=`). Never submit a
 document, private key or password.
 
-Publish `v=SDPP1; a=ALGORITHM; ph=DIGEST` in DNS at `SELECTOR._sdpp.DOMAIN`. Serve
-`v=SDPP1; d=DOMAIN; s=SELECTOR; a=ALGORITHM; ph=DIGEST` at
-`https://DOMAIN/.well-known/sdpp/HASH-STEM.txt` first. Include any `; na=SECONDS`
-cutoff in both. The stem is the first 20 lowercase Base32 symbols of the decoded
-SHA-512 digest, in groups of four separated by hyphens. Use HTTP 200 and
-`text/plain`, with no redirect and at most one final LF. Also publish the labeled public
-key at the same path ending in `.pub`. That file is optional for SDPP in general but
-required by this service because it archives the actual key.
+Publish `v=SDPP1; a=ALGORITHM; ph=DIGEST` in DNS at `SELECTOR._sdpp.DOMAIN`.
+Serve the generated `https://DOMAIN/.well-known/sdpp/HASH-STEM.json` unchanged:
+HTTP 200, `application/json`, no redirect, 4096 bytes maximum including exactly
+one final LF. The ASCII JSON object has `v`, `d`, `s`, `a`, `p`, `ph` in that order,
+then integer `na` if DNS has `; na=SECONDS`. No extra whitespace, escapes or
+properties. `p` is the raw public key and `ph` its full SHA-512 digest, both in
+standard padded Base64. The stem groups the first 20 lowercase Base32 symbols
+of the decoded digest into blocks of four separated by hyphens.
+
+For revocation, publish an empty DNS `ph=` and the corresponding JSON tombstone
+with empty `ph` and **no** `p` or `na` at the same URL. Supply the previously
+approved **original full digest** in the request. Maintainers must check it against
+the previous publication or allocation record, not derive it from the filename.
+Never reuse a selector. There is no legacy file fallback.
 An open issue, an approval or a Git commit alone is **not** a signed observation.
 
 ### Maintainers: domain and locator
@@ -37,9 +44,10 @@ python submit.py verysimpleprovenance.org key1
 two public fields. `submit.py` checks the returned subject and fixed workflow and uses
 local `gh` to start [Witness a public key](https://github.com/jlavista/sdpp-witness/actions/workflows/direct-witness.yml)
 on `main`. The Worker never receives your GitHub login. Only maintainers or admins
-may start or re-run this path. The workflow obtains `ph` from DNS (`ph_source: dns`).
-For a specific expected key, use the workflow form and set `expected_ph` as well
-(`ph_source: operator`). Wait for a verified link in the run summary before relying on it.
+may start or re-run this path. The workflow obtains active `ph` from the three
+agreeing DNS answers. To pin the key, use the workflow form and set `expected_ph`.
+This is mandatory for revocation; the two-field Worker route cannot witness it.
+Wait for a verified link in the run summary before relying on it.
 
 ## What the witness does
 
@@ -47,19 +55,22 @@ For a specific expected key, use the workflow form and set `expected_ph` as well
    An edit invalidates approval. A maintainer reviews the domain, selector, full digest and URL and
    applies `witness-approved` to the open issue. The signing environment is not used for intake.
 2. The approved workflow checks the current issue and the reviewer's repository role. The pinned
-   [SDPP reference library](https://github.com/jlavista/SDPP/tree/6b9748c58401b34a573edacaa407c76c6c352566/python)
+   [SDPP reference library](https://github.com/jlavista/SDPP/tree/21bea39ec274896cb9f8928481a819587c4d4727/python)
    requires a proven unsigned delegation and three matching resolver answers. A reserve resolver
    can replace a transport failure, not a disagreement. The service constructs the HTTPS URL
-   itself from the approved `ph`, pins the connection to checked public addresses and validates
-   the labeled file against the domain, selector, full digest, DNS algorithm and retirement cutoff.
-   It fetches the `.pub` file without redirects, validates its labels, algorithm and full
-   SHA-512 fingerprint, and refuses revoked, expired, unsupported or ambiguous records.
+   itself, pins the connection to checked public addresses and checks the domain, selector,
+   algorithm, supported key length, full digest and cutoff. A different valid record at
+   that URL is a conflict: the workflow stops without signing or following it. Malformed,
+   unavailable, expired or unsupported data cannot produce a signed copy. Even a
+   revocation must agree across all three resolvers.
 3. After rechecking approval, the signing step requires the dedicated encrypted key for
-   `witness1._sdpp.sdpp.net` and verifies its DNSSEC authorization locally. It signs a specific
-   `sdpp-key-observation-v2` JSON receipt and obtains an RFC 3161 timestamp. Neither the submitter
-   nor the publisher supplies the bytes to sign. No private key is passed to the website fetch.
+   `witness1._sdpp.sdpp.net` and verifies its DNSSEC authorization locally. It rechecks DNS
+   and signs the exact fetched JSON with its source URL within 300 seconds of capture,
+   then obtains a trusted RFC 3161 timestamp within 600 seconds of `t`. No requester
+   supplies arbitrary bytes, destinations or keys. No private key is passed to the website fetch.
 4. Before publication, the workflow verifies the signature, witness DNSSEC, timestamp and
-   publisher DNS again. It commits the numbered file, deploys `public/` to Pages,
+   publisher DNS again. It compares the restored bytes with the original capture,
+   commits the numbered file, deploys `public/` to Pages,
    checks the live bytes and verifies the embedded signature again. Only then does it
    reply with a link and close the issue. If it fails, review the run before reapplying approval.
    A retry after a successful commit checks the original file instead of replacing it.
@@ -68,67 +79,58 @@ For a specific expected key, use the workflow form and set `expected_ph` as well
 
 Download `records/DOMAIN/SELECTOR/run-RUN_ID.json` or `records/DOMAIN/SELECTOR/issue-N.json`
 from the [Pages site](https://jlavista.github.io/sdpp-witness/). Keep the original bytes.
-Use the [SDPP file verifier](https://sdpp.net/verify-file.html) and check for `sdpp.net`
-and `witness1`. To check the [published example](https://jlavista.github.io/sdpp-witness/records/verysimpleprovenance.org/key1/run-52316365442.json)
-against both the signature and the publisher's current DNS, run:
+Use the [SDPP file verifier](https://sdpp.net/verify-file.html) for a general signature
+check. For this pilot's stricter profile use the CLI below, replacing placeholders:
 
 ```text
-python receipt.py verify verysimpleprovenance.org key1 run-52316365442 public/records/verysimpleprovenance.org/key1/run-52316365442.json
+python receipt.py verify DOMAIN SELECTOR issue-N FILE.json --expected-ph ORIGINAL_PH
+python receipt.py verify DOMAIN SELECTOR run-RUN_ID FILE.json --witness-only
 ```
 
-For an issue or a fingerprint-pinned dispatch, add `--expected-ph EXPECTED_PH` from
-the approval. For a direct GitHub App dispatch, add `--worker`. Never use a digest
-copied from the receipt as an independent expectation. `record_base64` and
-`public_key_base64` encode the exact `.txt` and `.pub` response bytes, including any
-final LF. The final `$sdpp` property carries the signature. No sidecar is needed.
-Request a new observation after a record change. Never reuse a selector.
+For issues, pinned dispatches and all revocations use `--expected-ph` from the approval.
+Never copy the digest from the signed file as an independent expectation. The
+reference and `--worker` describe the request context; neither is signed.
+`--witness-only` checks exactly one embedded JSON signature, the restored record,
+the exact signed source, the designated witness's current DNSSEC authorization
+and the trusted timestamp relative to signed `t`. It does not consult the publisher.
+By default, the CLI then reports the publisher's current DNS separately and fails
+if it cannot confirm a match. A matching revocation is reported as revoked, not active.
+
+A timestamp dates the signed statement, **not** the network activity itself.
+An observation is not continuous publication, proof of a document's signing time
+or a DNSSEC upgrade for the publisher. Never let one override a newer conflict
+or revocation. Do not count a witness you operate yourself as independent. This
+pilot never automatically counts toward independent archive verification.
 
 ### Historical files
 
-The [v1 JSON example](public/examples/observation.json) is an unsigned, synthetic
-`example.org` fixture. It shows the required `ph`, `record`, `https_record` and fingerprint-based
-URL. It passes the format and identity checks, but is **not** a signed observation.
+The [v1 JSON example](public/examples/observation.json) is unsigned synthetic data.
 [Receipt 1 for verysimpleprovenance.org](public/records/verysimpleprovenance.org/key1/1.json)
-and its original signature are historical only. A `latest.json` alias pointing to that
-receipt is also historical. Do not use it as input to the current verifier.
-
-For fingerprint-bound v1 pairs only, keep the `.sdpp` file beside the original JSON.
-With Git and Python 3.12 installed, run from this repository (replace `EXPECTED_PH` and the
-example issue number). The expected digest must come from the original approved request.
-
-```text
-python -m pip install -r requirements.txt
-python witness.py verify verysimpleprovenance.org key1 EXPECTED_PH 12 12.json
-```
-
-The witness verifier checks the exact subject, request, witness identity, signature,
-DNSSEC, timestamp and the publisher's **current** resolver agreement without contacting the
-publisher again. The observation is signed by the witness operator, not GitHub
-or the resolvers. A timestamp dates the signed statement, not the network activity itself.
-An observation is not continuous publication, proof of a document's signing time or a DNSSEC
-upgrade for the publisher. Never let one override a newer conflict or revocation. Do not
-count a witness you operate yourself as independent. This pilot does not change the SDPP wire
-format or automatically count toward existing archive verification.
+and its original signature, the `latest.json` alias and the
+[earlier two-file receipt](public/records/verysimpleprovenance.org/key1/run-52316365442.json)
+are historical only. They are not copies of the current JSON target and cannot
+be used as evidence for that URL. Preserve them without modification.
 
 ## Operator setup
 
 Publish the pinned SDPP commit before enabling new requests. Preserve existing signed pairs
-as historical evidence. Only receipts that bind the approved fingerprint, exact URL and
-labeled record satisfy the observation checks.
+as historical evidence. Only copies that bind the approved identity, exact URL and
+canonical JSON satisfy the current observation checks.
 
 Use a public repository with Issues enabled. Create `witness-request` and `witness-approved`
 labels. Select GitHub Actions as the Pages source. Limit both `github-pages` and
 `witness-signing` environments to branch `main`. Protect changes to code and workflows;
 only trusted maintainers should be able to approve or change what runs with secrets.
 
-Generate a **new** witness key locally in a private, non-synced directory outside this
-repository, using a fresh passphrase and the updated SDPP CLI:
+For a **first installation only**, generate a dedicated witness key locally in
+a private, non-synced directory outside this repository, using a fresh passphrase
+and the updated SDPP CLI. Do not replace an existing selector's key:
 
 ```text
 sdpp keygen --domain sdpp.net --selector witness1
 ```
 
-Publish the printed DNS value, **not** the labeled website file, as a DNS TXT record at
+Publish the printed DNS value, **not** the website JSON, as a DNS TXT record at
 `witness1._sdpp.sdpp.net`. Confirm DNSSEC authorization and keep an encrypted backup. In
 [the witness-signing environment](https://github.com/jlavista/sdpp-witness/settings/environments)
 set `SDPP_WITNESS_PEM` to the complete encrypted, labeled PEM and `SDPP_WITNESS_PASSPHRASE`

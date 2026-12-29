@@ -1,8 +1,7 @@
-"""Single-file SDPP key observations for approved issues and maintainer dispatches."""
+"""Sign the exact publisher JSON for approved issues and maintainer dispatches."""
 
 import argparse
-import base64
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import json
 import os
 from pathlib import Path
@@ -16,8 +15,7 @@ from sdpp import core, doh, tsa
 import witness
 
 
-PROFILE = "sdpp-key-observation-v2"
-FILENAME = "observation.json"
+FILENAME = "publisher.json"
 
 
 @dataclass(frozen=True)
@@ -60,90 +58,152 @@ class Subject:
             raise FileExistsError("This observation already exists")
 
 
-def observation(subject, line, resolvers, txt, pub, observed_at):
-    algorithm, ph, _ = witness.active_key([line])
-    if subject.expected_ph and ph != subject.expected_ph:
-        raise ValueError("DNS differs from the approved fingerprint")
-    if (not isinstance(resolvers, list) or len(resolvers) != 3
-            or not all(isinstance(name, str) and name in doh.RESOLVERS for name in resolvers)
-            or len(set(resolvers)) != 3):
-        raise ValueError("Expected three distinct resolvers")
-    if type(observed_at) is not int or not 0 < observed_at <= time.time():
-        raise ValueError("Invalid observation time")
-    domain, selector = subject.domain, subject.selector
-    stem = sdpp.key_file_stem(ph)
-    sdpp.validate_key_file(txt, domain, selector, algorithm, ph, stem + ".txt", dns_txt=line)
-    sdpp.validate_key_file(pub, domain, selector, algorithm, ph, stem + ".pub")
-    return {
-        "type": PROFILE, "request": subject.reference, "domain": domain, "selector": selector,
-        "trigger": "worker" if subject.worker else "issue" if subject.reference.startswith("issue-") else "maintainer",
-        "ph": ph, "ph_source": "operator" if subject.expected_ph else "dns",
-        "record": line, "resolvers": resolvers, "observed_at": observed_at,
-        "record_url": sdpp.https_key_url(domain, selector, ph),
-        "public_key_url": sdpp.public_key_url(domain, selector, ph),
-        "record_base64": core.b64(txt), "public_key_base64": core.b64(pub),
-    }
+class Conflict(ValueError):
+    """A well-formed but different record at the approved URL. Never sign it."""
+
+
+@dataclass(frozen=True)
+class Capture:
+    body: bytes
+    diagnostics: bytes
+
+
+@dataclass(frozen=True)
+class Verified:
+    key: sdpp.PublishedKey
+    source: str
+    signed_at: int
+    trusted_at: int
+
+
+def approved_dns(subject, txt):
+    try:
+        algorithm, _, line, cutoff = core.key_record(txt)
+    except sdpp.DiscoveryError as exc:
+        raise ValueError("Expected a single valid DNS record") from exc
+    if algorithm not in sdpp.ALGORITHMS or (cutoff is not None and cutoff <= time.time()):
+        raise ValueError("Unsupported algorithm or expired key")
+    return line, core.publication_ph(line, subject.expected_ph or None)
+
+
+def diagnostics(subject, line, resolvers, observed_at):
+    return json.dumps({"request": asdict(subject), "dns": line, "resolvers": resolvers,
+                       "observed_at": observed_at}, sort_keys=True).encode("ascii")
 
 
 def capture(subject):
     answer = witness.agreement(subject.domain, subject.selector)
-    _, ph, line = witness.active_key(answer.txt)
-    if subject.expected_ph and ph != subject.expected_ph:
-        raise ValueError("DNS differs from the approved fingerprint")
-    txt = doh.fetch_https_key(subject.domain, subject.selector, ph, exact_url=True)
-    sdpp.validate_key_file(txt, subject.domain, subject.selector, None, ph,
-                           sdpp.key_file_stem(ph) + ".txt", dns_txt=line)
-    # The pinned SDK exposes only the .txt wrapper. Use its same pinned transport for .pub;
-    # hosts often label this extension as Microsoft Publisher. Validate the bytes, not the MIME type.
-    path = "/.well-known/sdpp/" + sdpp.key_file_stem(ph) + ".pub"
-    pub = doh._fetch(subject.domain, path, core.MAX_PUBLIC_KEY, 8, "SDPP public key",
-                     media_type=None, exact_url=True)
-    return witness.encode(observation(subject, line, list(answer.resolvers), txt, pub, int(time.time())))
+    line, ph = approved_dns(subject, answer.txt)
+    body = doh.fetch_https_key(subject.domain, subject.selector, ph, exact_url=True)
+    captured = Capture(body, diagnostics(subject, line, answer.resolvers, int(time.time())))
+    check(subject, captured)
+    return captured
 
 
-def check(subject, data):
-    if len(data) > 16384:
-        raise ValueError("Oversized observation")
-    item = json.loads(data)
-    if not isinstance(item, dict) or not isinstance(item.get("record"), str):
-        raise ValueError("Expected a key observation")
+def check(subject, captured):
+    if len(captured.diagnostics) > 2048:
+        raise ValueError("Oversized diagnostics")
+    info = json.loads(captured.diagnostics)
+    if not isinstance(info, dict) or not isinstance(info.get("dns"), str):
+        raise ValueError("Invalid diagnostics")
+    when, resolvers = info.get("observed_at"), info.get("resolvers")
+    if (type(when) is not int or not 0 < when <= time.time()
+            or not isinstance(resolvers, list) or len(resolvers) != 3
+            or not all(isinstance(name, str) and name in doh.RESOLVERS for name in resolvers)
+            or len(set(resolvers)) != 3
+            or captured.diagnostics != diagnostics(subject, info["dns"], resolvers, when)):
+        raise ValueError("Invalid request, observation time or resolver diagnostics")
+    line, ph = approved_dns(subject, [info["dns"]])
+    item = sdpp.inspect_key_file(captured.body)
     try:
-        txt = base64.b64decode(item["record_base64"], validate=True)
-        pub = base64.b64decode(item["public_key_base64"], validate=True)
-        expected = observation(subject, item["record"], item["resolvers"], txt, pub, item["observed_at"])
-    except (KeyError, TypeError, sdpp.DiscoveryError) as exc:
-        raise ValueError("Malformed observation fields") from exc
-    if witness.encode(expected) != data:
-        raise ValueError("Observation differs from the requested subject or canonical public files")
-    return expected
+        item.check(subject.domain, subject.selector, ph, filename=sdpp.key_file_stem(ph) + ".json", dns_txt=line)
+    except sdpp.FormatError as exc:
+        raise Conflict(f"Conflicting publisher JSON; not signing: {exc}") from exc
+    return sdpp.https_key_url(subject.domain, subject.selector, ph), when, line
 
 
-def sign(subject, data, pem, passphrase):
-    item = check(subject, data)
-    if time.time() - item["observed_at"] > 300:
+def sign(subject, captured, pem, passphrase):
+    url, observed_at, line = check(subject, captured)
+    if int(time.time()) - observed_at > 300:
         raise ValueError("Observation expired before signing")
+    fresh = witness.agreement(subject.domain, subject.selector)
+    if approved_dns(subject, fresh.txt)[0] != line:
+        raise Conflict("Publisher DNS changed after capture; not signing")
     key = witness.witness_key(pem, passphrase)
-    signed = sdpp.sign_embedded(data, *witness.WITNESS, key, filename=FILENAME)
+    # Resolving the witness key can take time. Recheck retirement and age at signing.
+    check(subject, captured)
+    signed_at = int(time.time())
+    if not 0 <= signed_at - observed_at <= 300:
+        raise ValueError("Observation expired before signing")
+    signed = sdpp.sign_embedded(captured.body, *witness.WITNESS, key, filename=FILENAME,
+                                source=url, time=signed_at)
     query = sdpp.timestamp_request(signed, filename=FILENAME)
     _, stamped = tsa.Client().fetch(query, lambda response: sdpp.timestamp_attach(
         signed, query, response, "public", filename=FILENAME))
+    if sdpp.strip_embedded(stamped, filename=FILENAME) != captured.body:
+        raise ValueError("Signed JSON did not restore the captured bytes")
     return stamped
 
 
 def verify(subject, signed):
-    data = sdpp.strip_embedded(signed, filename=FILENAME)
-    item = check(subject, data)
+    """Check the signed copy, independently of the publisher's current DNS or website."""
+    found = sdpp.extract_embedded(signed, filename=FILENAME)
+    if not found or found.format != "json" or not found.payload:
+        raise ValueError("Expected a signed JSON file")
+    lines = sdpp.parse_sidecar(found.payload)
+    if len(lines) != 1:
+        raise ValueError("Expected exactly one witness signature")
+    record = sdpp.parse_record(lines[0])
+    item = sdpp.inspect_key_file(found.content)
+    ph = subject.expected_ph or item.ph
+    if not ph:
+        raise ValueError("Revocation requires the approved original full ph")
+    item.check_identity(subject.domain, subject.selector, None)
+    if item.ph is not None and item.ph != ph:
+        raise ValueError("Signed key differs from the approved fingerprint")
+    url = sdpp.https_key_url(subject.domain, subject.selector, ph)
+    if record.source != url:
+        raise ValueError("Missing or incorrect signed source URL")
+    if item.not_after is not None and item.not_after <= record.time:
+        raise ValueError("Key already expired at signing")
     local = sdpp.verify_offline(signed, filename=FILENAME)
     if (len(local) != 1 or not local[0].valid
             or (local[0].domain, local[0].selector) != witness.WITNESS):
         raise ValueError("Expected one valid embedded sdpp.net witness signature")
     report = sdpp.verify(signed, filename=FILENAME, local_dnssec=True, witnesses=(), tsa_roots="public")
-    return witness.check_proof(subject, item, report)
+    if report.binding != "json" or len(report.records) != 1:
+        raise ValueError("Expected one JSON witness signature")
+    result = report.records[0]
+    proof = result.time_evidence
+    if (result.status != sdpp.VERIFIED_DNSSEC or (result.domain, result.selector) != witness.WITNESS
+            or not proof or proof.status != "trusted" or proof.trusted_time is None
+            or abs(proof.trusted_time - record.time) > 600):
+        raise ValueError("Expected the designated DNSSEC witness and a trusted timestamp within 600s of signing")
+    return Verified(item, url, record.time, proof.trusted_time)
 
 
-def publish(root, subject, signed):
+def check_current(subject, verified):
+    """A matching tombstone confirms a revocation, never authorization."""
+    answer = witness.agreement(subject.domain, subject.selector)
+    if core.key_record(answer.txt)[1] is None and verified.key.ph is not None:
+        raise ValueError("Publisher DNS now revokes the witnessed key")
+    line, ph = approved_dns(subject, answer.txt)
+    try:
+        verified.key.check(subject.domain, subject.selector, ph, filename=sdpp.key_file_stem(ph) + ".json",
+                           dns_txt=line)
+    except sdpp.FormatError as exc:
+        raise ValueError("The publisher's current DNS differs from the signed JSON") from exc
+    return "revoked" if verified.key.ph is None else "active"
+
+
+def publish(root, subject, signed, captured):
     subject.check_unused(root)
-    verify(subject, signed)
+    url, observed_at, _ = check(subject, captured)
+    verified = verify(subject, signed)
+    if (verified.source != url or not 0 <= verified.signed_at - observed_at <= 300
+            or sdpp.strip_embedded(signed, filename=FILENAME) != captured.body):
+        raise ValueError("Signed copy did not match this capture")
+    check_current(subject, verified)
     path = root / subject.path
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("xb") as out:
@@ -156,6 +216,10 @@ def event_subject(event):
     if os.environ["GITHUB_EVENT_NAME"] != "workflow_dispatch":
         raise ValueError("Unknown witness trigger")
     inputs = event["inputs"]
+    if set(inputs) - {"domain", "selector", "expected_ph"}:
+        raise ValueError("Unexpected dispatch inputs")
+    if event["sender"]["type"] == "Bot" and inputs.get("expected_ph"):
+        raise ValueError("Only a maintainer can approve an original fingerprint")
     return Subject(inputs["domain"], inputs["selector"], "run-" + os.environ["GITHUB_RUN_ID"],
                    inputs.get("expected_ph", ""), event["sender"]["type"] == "Bot")
 
@@ -168,31 +232,45 @@ def main():
             parser.add_argument(field)
         parser.add_argument("--expected-ph", default="")
         parser.add_argument("--worker", action="store_true")
+        parser.add_argument("--witness-only", action="store_true")
         args = parser.parse_args(sys.argv[2:])
         subject = Subject(args.domain, args.selector, args.reference, args.expected_ph, args.worker)
-        print("Verified:", verify(subject, Path(args.file).read_bytes())["public_key_url"])
+        verified = verify(subject, Path(args.file).read_bytes())
+        print(f"Verified witness signature: {verified.source}; t={verified.signed_at}; "
+              f"trusted timestamp={verified.trusted_at}")
+        if not args.witness_only:
+            try:
+                print("Current publisher DNS:", check_current(subject, verified))
+            except (ValueError, sdpp.DiscoveryError) as exc:
+                raise SystemExit(f"Current publisher DNS not confirmed: {exc}") from exc
         return
     subject = event_subject(json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes()))
     root = Path("public")
-    temp = Path(os.environ["RUNNER_TEMP"]) / FILENAME
+    work = Path(os.environ["RUNNER_TEMP"])
+    body, metadata, copy = work / FILENAME, work / "diagnostics.json", work / "signed.json"
     if command == "observe":
         path = root / subject.path
         if path.exists():
-            verify(subject, path.read_bytes())
+            check_current(subject, verify(subject, path.read_bytes()))
             with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="ascii") as out:
                 out.write("existing=true\n")
         else:
             subject.check_unused(root)
-            temp.write_bytes(capture(subject))
+            captured = capture(subject)
+            body.write_bytes(captured.body)
+            metadata.write_bytes(captured.diagnostics)
     elif command == "sign":
-        signed = sign(subject, temp.read_bytes(), os.environ.pop("SDPP_WITNESS_PEM"),
+        signed = sign(subject, Capture(body.read_bytes(), metadata.read_bytes()), os.environ.pop("SDPP_WITNESS_PEM"),
                       os.environ.pop("SDPP_WITNESS_PASSPHRASE"))
-        temp.write_bytes(signed)
+        copy.write_bytes(signed)
     elif command == "publish":
-        publish(root, subject, temp.read_bytes())
+        publish(root, subject, copy.read_bytes(), Capture(body.read_bytes(), metadata.read_bytes()))
     else:
         raise SystemExit("Expected observe, sign, publish or verify")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Conflict as exc:
+        raise SystemExit(f"Unsigned conflict: {exc}") from exc

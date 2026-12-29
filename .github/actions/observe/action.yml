@@ -1,5 +1,5 @@
 name: Observe and publish one approved SDPP public key
-description: Fetch without signing credentials and sign only a validated observation.
+description: Fetch without signing credentials and sign only the validated publisher JSON with its exact source.
 inputs:
   token:
     required: true

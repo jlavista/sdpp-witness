@@ -11,7 +11,7 @@ on:
         type: string
         required: true
       expected_ph:
-        description: Optional full Base64 public key fingerprint to require
+        description: Full Base64 fingerprint to require (approved original mandatory for revocation)
         type: string
         default: ''
 permissions: {}

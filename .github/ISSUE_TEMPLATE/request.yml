@@ -7,8 +7,8 @@ body:
     attributes:
       value: |
         **This request is public.** Never paste a private key, password or document.
-        Publish DNS and both labeled files at `https://DOMAIN/.well-known/sdpp/` first:
-        `HASH-STEM.txt` and `HASH-STEM.pub`. Both public files will be stored in one signed JSON receipt.
+        Publish DNS and the exact SDPP JSON at `https://DOMAIN/.well-known/sdpp/HASH-STEM.json` first.
+        The witness signs a matching copy with its source URL, not the request or DNS diagnostics.
   - type: input
     id: domain
     attributes:
@@ -29,6 +29,6 @@ body:
     id: ph
     attributes:
       label: Expected ph
-      description: The full public SHA-512 digest from key generation, 88 standard Base64 characters ending in ==, without the ph= tag.
+      description: Full public SHA-512 digest from key generation (88 standard Base64 characters ending in ==, without ph=). For revocation use the previously approved original digest.
     validations:
       required: true

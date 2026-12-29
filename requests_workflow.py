@@ -94,7 +94,7 @@ def review(event):
     else:
         message = (f"Awaiting maintainer review of `{request.selector}._sdpp.{request.domain}` "
                    f"with `ph={request.ph}` at `{request.url}`. No record has been witnessed yet. "
-                   "Publish both the labeled `.txt` record and the matching `.pub` key. "
+                   "Publish the exact SDPP JSON matching DNS. For revocation this must be the original approved ph. "
                    "Changing the request requires fresh approval.")
     api("POST", f"{path}/comments", {"body": message})
     return False
@@ -110,7 +110,7 @@ def confirm_live(subject, base_url):
         for attempt in range(6):
             response = client.get(url)
             if response.status_code == 200 and response.content == data:
-                receipt.verify(subject, response.content)
+                receipt.check_current(subject, receipt.verify(subject, response.content))
                 return url
             if attempt == 5:
                 raise RuntimeError("Published receipt did not match the committed bytes")
@@ -123,10 +123,10 @@ def complete(event, base_url):
     require_approval(event)
     path = f"issues/{request.number}"
     api("POST", f"{path}/comments", {"body": (
-        f"Published the signed observation for `{request.selector}._sdpp.{request.domain}` (`ph={request.ph}`): "
-        f"[JSON receipt with the embedded SDPP signature]({url}). "
-        "The witness checked both HTTPS files against the approved digest and three DNS answers. "
-        "This does not give the publisher DNSSEC or override live revocation.")})
+        f"Published a [signed copy of the publisher JSON]({url}) for "
+        f"`{request.selector}._sdpp.{request.domain}` (approved original `ph={request.ph}`). "
+        "The witness checked the exact URL and three agreeing DNS answers. Only the publisher bytes and "
+        "signature fields including the source URL and signing time are signed. Check current DNS separately.")})
     api("PATCH", path, {"state": "closed", "state_reason": "completed"})
 
 

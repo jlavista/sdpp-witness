@@ -1,5 +1,5 @@
 # Pin the reference implementation, including its exact-URL transport and resolver policy.
-sdpp @ git+https://github.com/jlavista/SDPP.git@6b9748c58401b34a573edacaa407c76c6c352566#subdirectory=python
+sdpp @ git+https://github.com/jlavista/SDPP.git@21bea39ec274896cb9f8928481a819587c4d4727#subdirectory=python
 asn1crypto==1.5.1
 cryptography==50.0.2
 dnspython==2.9.2
